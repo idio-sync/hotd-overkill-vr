@@ -225,7 +225,13 @@ public:
         static int n;
         if (n++ < 3) logf("PostPresentHandoff");
     }
-    bool CanRenderScene() override { return true; }
+    bool CanRenderScene() override { return st().scene_focus == 0; }
+    // The game itself (the runtime lives in its process), another app (`scenefocus other`: a fake
+    // process id that no process has), or none.
+    uint32_t GetCurrentSceneFocusProcess() override {
+        const int f = st().scene_focus;
+        return f == 0 ? GetCurrentProcessId() : f == 1 ? 0x7FFFFFF0u : 0u;
+    }
     bool IsFullscreen() override { return true; }
     float GetFrameTimeRemaining() override {
         const State& s = st();

@@ -22,6 +22,11 @@ All notable changes to House of the Dead: Overkill VR. The format follows
   what that most likely means. The mini-games (Stayin' Alive, Victim Support, Money Shot II) load
   no first-person weapon models at all, so they show no gun in your hand, only the aim; the log
   and the README's known issues now say so.
+- `hovr\hovr.log` says more about the headset, for reports of the game showing as a flat or
+  side-by-side picture in the headset: which headset and SteamVR driver are in use (a hint to the
+  streaming route, such as Link, Virtual Desktop or Steam Link) and its refresh rate; whether SteamVR is showing this
+  game in the headset or another application (or none), each time that changes; and when SteamVR
+  refuses the flat screen's or the HUD's image.
 
 ## [0.2.0] - 2026-11-20
 

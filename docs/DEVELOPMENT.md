@@ -346,7 +346,8 @@ first calls to `hovr\fakevr.log`.
   `aim L|R X Y Z`, `aimov L|R KEY PX PY [REFW REFH]` (point at an overlay's texture pixel, e.g. a
   menu item on `hovr.screen`; with REFW REFH the pixel is given on a texture of that size and
   scaled to the real one, so a script written at 1920x1200 works at any back buffer), `btn L|R NAME [MS]`, `hold`/`release`, `axis`, `connect L|R 0|1`, `axes 0|1`,
-  `tip 0|1`, `ipd`, `cant`, `hz`, `fov`, `wait MS`, `state`, `haptics`. Full list at the top of
+  `tip 0|1`, `ipd`, `cant`, `hz`, `fov`, `scenefocus game|other|none` (which application SteamVR
+  shows; the mod logs each change), `wait MS`, `state`, `haptics`. Full list at the top of
   `src/fakevr/fakevr.cpp`. In openvr mode with the fake runtime, `vr handat`, `vr handscreen` and
   `vr handseek` point the scripted controller. `tools\scripts\to_naked_terror_fakevr.txt` plays
   from boot to Naked Terror through the flat-screen overlay with the controller.

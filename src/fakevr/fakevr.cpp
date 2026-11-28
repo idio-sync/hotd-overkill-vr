@@ -48,6 +48,8 @@
 //   event quit | dashboard 0|1 | focus | roles | ipd M | connect L|R | disconnect L|R
 //                                    queue a SteamVR event for PollNextEvent (connect/disconnect and
 //                                    ipd also change the state)
+//   scenefocus game|other|none       which scene application SteamVR shows (GetCurrentSceneFocusProcess,
+//                                    CanRenderScene), with a SceneApplicationChanged event
 //   state                            log the whole state; haptics: log the pulses since the last
 //   wait MS, log TEXT
 #include "fakevr.h"
@@ -804,6 +806,12 @@ void run_command(const std::string& line) {
             push_event(vr::VREvent_IpdChanged, vr::k_unTrackedDeviceIndex_Hmd);
             g_events.back().data.ipd.ipdMeters = float(s.ipd);
         } else logf("unknown event %s", what.c_str());
+    } else if (cmd == "scenefocus") {
+        std::string what;
+        ss >> what;
+        s.scene_focus = what == "other" ? 1 : what == "none" ? 2 : 0;
+        push_event(vr::VREvent_SceneApplicationChanged, vr::k_unTrackedDeviceIndexInvalid);
+        logf("scene focus: %s", s.scene_focus == 0 ? "the game" : s.scene_focus == 1 ? "another app" : "none");
     } else if (cmd == "state") {
         log_state();
     } else if (cmd == "haptics") {

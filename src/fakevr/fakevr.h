@@ -101,6 +101,7 @@ struct State {
     double ipd = 0.064, cant_deg = 0;
     uint32_t rec_w = 0, rec_h = 0;
     double hz = 120;
+    int scene_focus = 0;  // the scene application SteamVR shows: 0 the game, 1 another app, 2 none
     PoseP head;
     Anim head_anim;
     Controller ctl[kDevices];  // [kLeft], [kRight]

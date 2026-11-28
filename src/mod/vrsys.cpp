@@ -114,6 +114,15 @@ void vrsys_start() {
         g_vr.eye_h = (std::max)(64, int(h * g_vr.eye_scale + 0.5f) & ~1);
     }
     logf("vr: OpenVR up, recommended %ux%u per eye; eye targets %dx%d (eye_scale %.2f)", w, h, g_vr.eye_w, g_vr.eye_h, g_vr.eye_scale);
+    // Which headset and driver (the streaming route: "oculus" for Link/Air Link, Virtual Desktop's
+    // or Steam Link's own driver names, ...) and its refresh rate, for reports.
+    char driver[64] = {}, maker[64] = {}, model[96] = {};
+    const ::vr::TrackedDeviceIndex_t hmd = ::vr::k_unTrackedDeviceIndex_Hmd;
+    g_sys->GetStringTrackedDeviceProperty(hmd, ::vr::Prop_TrackingSystemName_String, driver, sizeof driver);
+    g_sys->GetStringTrackedDeviceProperty(hmd, ::vr::Prop_ManufacturerName_String, maker, sizeof maker);
+    g_sys->GetStringTrackedDeviceProperty(hmd, ::vr::Prop_ModelNumber_String, model, sizeof model);
+    const float hz = g_sys->GetFloatTrackedDeviceProperty(hmd, ::vr::Prop_DisplayFrequency_Float);
+    logf("vr: headset \"%s\" by \"%s\", SteamVR driver \"%s\", %.0f Hz", model, maker, driver, hz);
     ::vr::VRCompositor()->SetTrackingSpace(::vr::TrackingUniverseStanding);
 }
 
@@ -213,6 +222,41 @@ void vrsys_haptic(unsigned us) {
     if (d != ::vr::k_unTrackedDeviceIndexInvalid) g_sys->TriggerHapticPulse(d, 0, (unsigned short)((std::min)(us, 3999u)));
 }
 
+// Which application SteamVR shows in the headset (its "scene focus"): this game, another app (the
+// headset then shows that app, not the game: SteamVR Home, a streaming app's own view, ...) or
+// none. Logged when it changes, checked once a second and on SceneApplicationChanged.
+static void check_scene_focus(bool now) {
+    static ULONGLONG next;
+    static uint32_t last = ~0u;
+    const ULONGLONG t = GetTickCount64();
+    if (!now && t < next) return;
+    next = t + 1000;
+    auto comp = ::vr::VRCompositor();
+    if (!comp) return;
+    const uint32_t pid = comp->GetCurrentSceneFocusProcess();
+    if (pid == last) return;
+    last = pid;
+    if (pid == GetCurrentProcessId()) {
+        logf("vr: SteamVR is showing this game in the headset");
+        return;
+    }
+    if (pid == 0) {
+        logf("vr: SteamVR is showing no application in the headset (its own view: the game is not drawn there)");
+        return;
+    }
+    char exe[MAX_PATH] = "?";
+    if (HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) {
+        char path[MAX_PATH];
+        DWORD n = MAX_PATH;
+        if (QueryFullProcessImageNameA(p, 0, path, &n)) {
+            const char* base = strrchr(path, '\\');
+            snprintf(exe, sizeof exe, "%s", base ? base + 1 : path);  // the name only, not the path
+        }
+        CloseHandle(p);
+    }
+    logf("vr: SteamVR is showing another application in the headset, process %u (%s), not this game", pid, exe);
+}
+
 // SteamVR's events (once per frame, after the poses): logged for headset sessions (dashboard,
 // input focus, controllers coming and going, IPD); VREvent_Quit (SteamVR closing, or the user
 // quitting the game from the dashboard) is acknowledged and the game window asked to close, the
@@ -240,9 +284,11 @@ static void poll_events() {
             case ::vr::VREvent_DashboardDeactivated: logf("vr: event SteamVR dashboard closed"); break;
             case ::vr::VREvent_InputFocusChanged: logf("vr: event input focus changed (process %u)", e.data.process.pid); break;
             case ::vr::VREvent_IpdChanged: logf("vr: event IPD changed: %.4f m", e.data.ipd.ipdMeters); break;
+            case ::vr::VREvent_SceneApplicationChanged: check_scene_focus(true); break;
             default: break;
         }
     }
+    check_scene_focus(false);
 }
 
 static vr::Mat4 sim_head() {
@@ -403,6 +449,7 @@ struct Overlay {
     bool screen;
     ::vr::VROverlayHandle_t handle = ::vr::k_ulOverlayHandleInvalid;
     bool shown = false;
+    int errors = 0;
 };
 static Overlay g_hud_overlay{"hovr.hud", "House of the Dead VR HUD", false};
 static Overlay g_screen_overlay{"hovr.screen", "House of the Dead VR screen", true};
@@ -427,13 +474,18 @@ static void update_overlay(Overlay& o, ID3D11Texture2D* tex) {
         else  // the HUD texture's colour is already multiplied by its alpha (stereo.cpp)
             overlay->SetOverlayFlag(o.handle, ::vr::VROverlayFlags_IsPremultiplied, true);
     }
-    overlay->SetOverlayWidthInMeters(o.handle, o.screen ? g_vr.screen_width : g_vr.hud_width);
+    // Errors (the first 10 per panel): SteamVR refused the panel's image or placement, so the flat
+    // screen (menus, cutscenes) or the HUD is missing or stale in the headset.
+    auto check = [&o](const char* what, ::vr::EVROverlayError e) {
+        if (e != ::vr::VROverlayError_None && o.errors++ < 10) logf("vr: %s %s -> overlay error %d", what, o.key, int(e));
+    };
+    check("SetOverlayWidthInMeters", overlay->SetOverlayWidthInMeters(o.handle, o.screen ? g_vr.screen_width : g_vr.hud_width));
     ::vr::Texture_t t{tex, ::vr::TextureType_DirectX, ::vr::ColorSpace_Gamma};
-    overlay->SetOverlayTexture(o.handle, &t);
+    check("SetOverlayTexture", overlay->SetOverlayTexture(o.handle, &t));
     ::vr::HmdMatrix34_t m;
     vr::to_rows34(vr::mul(g_anchor, vrsys_panel_in_anchor(o.screen)), m.m);
-    overlay->SetOverlayTransformAbsolute(o.handle, ::vr::VRCompositor()->GetTrackingSpace(), &m);
-    if (!o.shown) overlay->ShowOverlay(o.handle), o.shown = true;
+    check("SetOverlayTransformAbsolute", overlay->SetOverlayTransformAbsolute(o.handle, ::vr::VRCompositor()->GetTrackingSpace(), &m));
+    if (!o.shown) check("ShowOverlay", overlay->ShowOverlay(o.handle)), o.shown = true;
 }
 
 // Eyes: the double-wide eye texture (left half, right half), or null for black eyes (flat
