@@ -296,7 +296,8 @@ findings-static.md. Everything below was observed in the running game unless mar
   `w_survivalmode_*`, `w_global*`, `w_civilians*`; the game folder has hud weapon packs only for
   the story levels l1..l9), so their weapon data has the hashes of the triples but no GunArms
   entities (`vr gunscan`: only a `Weapon_Grenade` actor). No model can be found; only a model the
-  mod loads itself from a story level's `<level>_hud_<weapon>.pc` could be drawn there.
+  mod loads itself from a story level's `<level>_hud_<weapon>.pc` could be drawn there (done since:
+  "The mini-games' gun, read from the pack" below).
 - **Large-address-aware exe**: with `probe.ini high_addresses=64` (the low 2 GB reserved at load)
   everything of the game's lands above 2 GB (player 87F2F0D0, weapon 88C8FB80, data 87F75780,
   entities 0x87Axxxxx); v0.2.0's `< 0x7FFF0000` checks then turned down the weapon pointer itself
@@ -308,6 +309,41 @@ findings-static.md. Everything below was observed in the running game unless mar
   makes no difference. Candi is player 2 only (Naked Terror). The levels after Naked Terror were
   reached by setting the profile's progress bytes `[[0x99B748]+0x228]+0x2D..0x2F` to 9 in memory
   (the "Unlock Everything" script function 0x424450 writes them), never in the save.
+
+## The mini-games' gun, read from the pack (2026-11-29, fake runtime)
+- **Which weapon**: the weapon data's (hash, 0, entity*) triples name the weapon's HUD entities
+  by the hash of the entity's name in the level's world file (`<level>_fet.pc`): +0x58
+  `HUD_Pistol_MagnumAssets`, +0x64 `MagnumMesh`, +0x70 `MagnumClipMesh` (the entity whose actor is
+  GunArms_Magnum, then its magazine's). The hash is the engine's name hash (0x688020: CRC-32
+  MSB-first, polynomial 0x04C11DB7, initial 0, no final xor, of the lower-cased name), the same as
+  the packs' resource hashes (`gunarms_magnum` = CF2892B8), but of a different name: +0x64 is
+  C69D0E25 = `MagnumMesh`, not the actor's name. The hashes are the same in the story levels and
+  the mini-games (and the hand cannon's +0x64 is `HandCannonMesh`, DB600BF2). The nine mesh
+  entities: MagnumMesh, GoldMagnumMesh (no ClipMesh), HandCannonMesh, ShotgunPumpMesh,
+  ShotgunAutoMesh, MachinePistolMesh (the SMG), AssaultRifleMesh, MinigunMesh, CrossbowMesh.
+- **The packs**: `<level>_hud_<weapon>.pc` for pistol_magnum, pistol_gold_magnum,
+  pistol_handcannon, shotgun_12gaugepump, shotgun_auto, mg_machinepistol, mg_assaultrifle, minigun
+  and crossbow, in each of the nine story levels (l1_plantation_house .. l9_factory), inflating to
+  identical bytes per weapon. File: a 0x190-byte header (+0x140 compressed size, +0x144 inflated
+  size), one zlib stream, 12 bytes after it. A resource sits at x * 16 - 0x190 in the inflated
+  image and starts {?, ?, hash, size}. Every gun and `_Clip` uses
+  vf_stock_staticsinglenormalmapped (52-byte vertices) and 16-bit indices; the gun and its `_Clip`
+  share their three textures. TEXR: +0x20 width, height (16-bit), +0x24 format, +0x2A mip count,
+  the mips from +0x40 filling the resource exactly. Formats: 0x12 DXT1, 0x16 DXT5 and **0x14
+  DXT3** (only the assault rifle and its magazine; the resident rifle's textures of the same names
+  and sizes are DXT3 D3D textures, and the pack-read rifle looks the same as the resident one).
+- **What the mini-games give**: player 1 has the AMS Magnum in all three (Stayin' Alive, Victim
+  Support, Money Shot II), whatever the profile owns; B (switch weapon) changes nothing. Money
+  Shot II is played like the others: stereo gameplay (a shooting gallery), with short cutscenes
+  between its rounds shown on the flat screen.
+- **The pack gun in game**: magnum decoded and made in ~8 ms in all (read 0.5 ms, inflate 5 ms,
+  decode 0.4 ms on its own thread; 1-2.5 ms for the D3D objects at the next draw). Drawn,
+  animated (slide, hammer, trigger, magazine), flashing and kicking as the resident one; `vr
+  gunmeshcheck` on its decoded vertices gives the same bore (0.000 deg, 0.000 cm), and the gun
+  accuracy test's still and sweep shots in Stayin' Alive are 0.000 deg off the drawn barrel. With
+  `vr gunpack 1` in Naked Terror the pack-read magnum, hand cannon, rifle and minigun look the
+  same as the resident ones. Address space at the mini-games menu after each of four rounds:
+  1271, 1240, 1272, 1241 MB (no growth); a story level after them uses its resident model.
 
 ## Comfort and release (milestone 4, 2026-11-17, sim, 1920x1200 console session)
 - **The reload animation's draws**: logging every entity the engine draws through 0x7697A0 (the

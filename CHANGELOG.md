@@ -6,6 +6,19 @@ All notable changes to House of the Dead: Overkill VR. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **The gun in your hand in the mini-games** (Stayin' Alive, Victim Support, Money Shot II). The
+  game loads no first-person weapon models there, so the mod now reads the weapon's model and
+  textures from the game's own weapon pack in the game folder (`l1_plantation_house_hud_<weapon>.pc`,
+  or another level's copy) and draws it as in the story levels: the same grip and barrel line,
+  moving parts, muzzle flash, recoil and vibration, and shots along the barrel as before. All
+  three mini-games give the AMS Magnum. Nothing is written to the game folder; the pack is read
+  in the background when the mini-game starts and freed when it ends. The story levels still use
+  the game's own loaded model. One line in `hovr\hovr.log` per weapon says where the gun came
+  from, or why there is none. `gun_model=0` turns it off with the rest of the gun model.
+- `LICENSES.txt` includes miniz's licence (its inflater, built into the mod, reads the packs).
+
 ### Fixed
 
 - **No gun in your hand with a 4 GB patched (Large Address Aware) `HOTD_NG.exe`** once the game's
@@ -19,9 +32,8 @@ All notable changes to House of the Dead: Overkill VR. The format follows
 
 - When no gun model is found, `hovr\hovr.log` now says why: what each place the mod looked at
   held and why it was passed over (an address out of range, no model there, another model), and
-  what that most likely means. The mini-games (Stayin' Alive, Victim Support, Money Shot II) load
-  no first-person weapon models at all, so they show no gun in your hand, only the aim; the log
-  and the README's known issues now say so.
+  what that most likely means. (The mini-games load no first-person weapon models at all; see
+  Added for how the mod draws their gun now.)
 - `hovr\hovr.log` says more about the headset, for reports of the game showing as a flat or
   side-by-side picture in the headset: which headset and SteamVR driver are in use (a hint to the
   streaming route, such as Link, Virtual Desktop or Steam Link) and its refresh rate; whether SteamVR is showing this

@@ -55,6 +55,7 @@ foreach ($k in $files.Keys) {
 }
 
 $openvrLicense = Get-Content -LiteralPath (Join-Path $root 'third_party\openvr\LICENSE') -Raw
+$minizLicense = (Get-Content -LiteralPath (Join-Path $root 'third_party\miniz\LICENSE') -Raw) -replace "`r`n", "`n"
 $notes = @"
 House of the Dead: Overkill VR ($Version)
 A VR mod for the House of the Dead: Overkill mode of The Typing of the Dead: Overkill (Steam app
@@ -74,6 +75,11 @@ Contents
 Third-party licence: OpenVR SDK (openvr_api.dll)
 -------------------------------------------------
 $openvrLicense
+
+Third-party licence: miniz 3.0.2 (its inflater, built into XINPUT1_3.dll)
+--------------------------------------------------------------------------
+Used to read the weapons' models from the game's own packs for the mini-games.
+$minizLicense
 "@
 [IO.File]::WriteAllText((Join-Path $stage 'LICENSES.txt'), $notes, [Text.Encoding]::ASCII)
 

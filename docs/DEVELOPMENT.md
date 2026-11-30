@@ -27,7 +27,10 @@ below covers all of them for the first headset session.
 - The gun in your hand is the game's own first-person mesh (`GunArms_<Weapon>`, shipped in the
   game's hud packs and loaded with every level). The mod finds the resident mesh's GPU buffers and
   textures through the current weapon and draws them in both eyes, depth-tested against the scene.
-  Shots fly along the drawn barrel, from its muzzle. Nothing is extracted from the game's files.
+  Shots fly along the drawn barrel, from its muzzle. The mini-games load no such model, so there
+  the mod reads the weapon's mesh and textures from its hud pack in the game folder itself (in
+  memory, at the mini-game's start; `src/vr/gunpack.h`) and draws that the same way. Nothing is
+  extracted to disk or shipped.
 - Comfort: the game's camera shake and hit jolts (angle offsets of up to ~30 degrees), its
   head-bob, and its WiiView edge-pan (the view turns when the cursor reaches the screen edge -
   which the gun's cursor does whenever it points off-screen) are switched off in VR; the game's
@@ -65,6 +68,11 @@ Decisions and why:
 - **Weapon model**: the resident mesh's GPU buffers and textures, drawn by the mod. Rejected:
   having the engine draw its own instance (needs its camera/light state per eye) and extracting
   meshes offline (game assets may not be redistributed). Details in findings-probe.md.
+- **The mini-games' gun**: the mod reads the weapon's pack itself (bundled miniz inflater, no
+  new exe anchors) when the first resolve finds no GunArms entity and the weapon data's mesh hash
+  (+0x64) is one of the nine weapons'; the resident model, if it turns up during the two-minute
+  retry, replaces it. Rejected: the game's own pack loader (asynchronous, makes no entities, its
+  unloading at level end unknown) and the game's zlib (three more anchors for one mode's gun).
 - **Look-around**: a cone around the rail camera's direction (`cone_deg`, ±35°): the game camera's
   field of view is widened before culling and the per-eye projection undoes it.
 - **Aim quality is the bar**: "close" counts as failure; the barrel is checked against the hit, not
@@ -210,7 +218,24 @@ Development harness only. Write lines to `hovr\cmd.txt` (`tools\cmd.ps1 'cmd' ..
   at load, so the game's allocations land above it (e.g. 64; the exe must have the LAA flag, as in
   a copy made with `Characteristics |= 0x20`); the command `reservelow MB` does the same later
   (on the loadout screen it moved nothing: the level's objects come from pools made at boot).
-  Development only; a release install ignores both.
+  Development only; a release install ignores both. The scan also gives the weapon data's mesh
+  hash (`mesh hash C69D0E25 (data+0x64) = MagnumMesh`) and what is drawn (`drawn: the pack gun;
+  pack gun (magnum): in use, from l1_plantation_house_hud_pistol_magnum.pc`).
+- The mini-games' pack gun (`src/vr/gunpack.h`: the pure, unit-tested pack reader with the
+  weapon table; `gunmodel.cpp`: the decode thread, the D3D objects made at the next draw, the
+  level-long cache): one `gun model: weapon ... from <pack> (no resident model: read from the
+  pack): ...` line per weapon object with sizes and timings, or `its pack gun failed: <why>`.
+  `vr gunpack 1` (development) makes every weapon use its pack gun even where the resident model
+  exists, to compare the two in a story level (`vr gunpack 0`: back to normal). The unit tests
+  read the nine real packs where the game is installed (`HOTD_GAME`, else the test copy).
+  **Reaching the mini-games** (fake runtime, `tools\run.ps1 -Mode openvr -OpenVR fake`; clicks are
+  `fakevr aimov R hovr.screen X Y 1920 1200` + `fakevr btn R trigger 150`): main menu (1524,
+  1010) House of the Dead: Overkill, then (1100, 1018) Mini Games, then Victim Support (690,
+  1018), Stayin' Alive (958, 1018) or Money Shot II (1225, 1018); gameplay ~45 s later. To leave:
+  `fakevr btn L b 150` (pause), Quit (508, 1018), YES (660, 805), back on the mini-games menu;
+  `fakevr btn L b 150` there goes back to the menu with Story (310, 1018). All three give player
+  1 the magnum. Quitting does not save, but finishing a round may write the test copy's save:
+  back it up first.
 - Gun model: `vr gunmodel [0|1]` (log, switch off/on), `vr gunview aim|back|right|left|front|top|bottom`
   (sim head/hand presets for looking at the gun), `vr barrelline 1` (a red line from the muzzle to
   the aim point), `vr clipout F` (hold the magazine F of the way out; no F = from the reload),

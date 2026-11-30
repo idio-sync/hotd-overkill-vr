@@ -42,6 +42,12 @@ try {
     }
     $lic = Join-Path $tmp 'LICENSE'
     if ((Test-Path -LiteralPath $lic) -and -not (Get-Content -LiteralPath $lic -Raw).StartsWith('MIT License')) { $problems += 'LICENSE is not the MIT licence' }
+    # Every third-party component built in or shipped has its licence in LICENSES.txt.
+    $notes = Join-Path $tmp 'LICENSES.txt'
+    if (Test-Path -LiteralPath $notes) {
+        $text = Get-Content -LiteralPath $notes -Raw
+        foreach ($c in @('OpenVR SDK', 'miniz')) { if (-not $text.Contains("Third-party licence: $c")) { $problems += "LICENSES.txt has no licence for $c" } }
+    }
 
     $list = @(Get-ChildItem -LiteralPath $tmp -File | Sort-Object Name | ForEach-Object {
         '{0,-18} {1,10} bytes  {2}' -f $_.Name, $_.Length, (Get-FileHash -LiteralPath $_.FullName).Hash.Substring(0, 16)
@@ -57,7 +63,7 @@ try {
         $problems | ForEach-Object { Write-Output "package check FAILED: $_" }
         exit 1
     }
-    Write-Output 'package check passed (exact top-level file list, Valve''s openvr_api.dll, the mod with its default settings, MIT licence)'
+    Write-Output 'package check passed (exact top-level file list, Valve''s openvr_api.dll, the mod with its default settings, MIT licence, third-party licences)'
 }
 finally {
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue

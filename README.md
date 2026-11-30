@@ -190,10 +190,12 @@ comfort switches) is described in [docs/SETTINGS.md](docs/SETTINGS.md)
 - **Small menu text is hard to read** on the flat screen: make it bigger with `screen_width` or
   bring it closer with `screen_distance`.
 - The pause and death screens appear where the rail is facing, not where you are looking.
-- **No gun in your hand in the mini-games** (Stayin' Alive, Victim Support, Money Shot II): the
-  game loads no first-person weapon models there, so only the aim works (`marker=1` shows the red
-  dot). The story levels have them. If a story level shows no gun, please report it with
-  `hovr\hovr.log`: its `gun model:` lines say what was missing.
+- **The mini-games' gun** (Stayin' Alive, Victim Support, Money Shot II): the game loads no
+  first-person weapon model there, so the mod reads it from the game's own weapon pack in the game
+  folder (`l1_plantation_house_hud_pistol_magnum.pc` for their AMS Magnum). If those files are
+  missing or changed, the mini-games show no gun in your hand, only the aim (`marker=1` shows the
+  red dot). If a story level or a mini-game shows no gun, please report it with `hovr\hovr.log`:
+  its `gun model:` lines say what was missing.
 - The crossbow has no reload animation in your hand (the hand cannon's cylinder swings out and
   the pump's forend racks instead of a magazine dropping).
 - Only player 1 is supported; no co-op.
