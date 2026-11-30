@@ -38,6 +38,16 @@
 // stream the mod owns; the gun shader moves it by its part's matrix (model space) before the world
 // matrix. The parts follow player 1's shots (gunmodel_shot), the ammo, the reload state and the
 // controller's analog trigger. The shot ray never sees any of it: it is the un-moved barrel.
+//
+// The mini-games (Stayin' Alive, Victim Support, Money Shot II) load no weapon hud pack, so there
+// is no resident model to find. Their weapon data still names the weapon's mesh entity by hash
+// (data+0x64, "MagnumMesh": src/vr/gunpack.h), so when the first resolve finds no GunArms entity
+// and that hash is one of the nine weapons', the mod reads GunArms_<Weapon> (and its _Clip) from
+// the weapon's pack in the game folder itself: read and decoded on a thread of its own
+// (src/vr/gunpack.h), its buffers and textures made at the next draw on the render thread, then
+// drawn like the resident model (the same kDefs description, moving parts, flash and recoil). The
+// retry for the resident model keeps running; if it turns up, it replaces the pack gun. Everything
+// is freed at the level's end and on a device reset.
 #include "common.h"
 
 #include <atomic>
@@ -46,11 +56,14 @@
 #include <cstring>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "../vr/gunfit.h"
+#include "../vr/gunpack.h"
 #include "../vr/gunparts.h"
 #include "../vr/gunpose.h"
 #include "../vr/gunscan.h"
@@ -147,6 +160,10 @@ struct Mesh {
     std::vector<float> parts;
     IDirect3DVertexBuffer9* part_vb = nullptr;
     bool part_vb_failed = false;
+    // A pack gun (the mini-games): our own buffers and textures, made from the weapon's pack; no
+    // engine record to check, and the decoded mesh stands in for reading the buffers back.
+    bool own = false;
+    std::shared_ptr<const vr::PackMesh> cpu;
 };
 
 // Moving parts' animation state, per weapon object (gunmodel_draw).
@@ -191,6 +208,10 @@ struct Model {
     bool retry = false;
     int tries = 1;
     double first_t = 0, next_t = 0;
+    // No resident model: the weapon its data names (+0x64), and its pack gun's state.
+    const vr::PackWeapon* pack_w = nullptr;
+    uint32_t mesh_hash = 0;  // data+0x64
+    enum class Pack : uint8_t { none, pending, in_use, failed } pack = Pack::none;
 };
 
 static void release(Mesh& m) {
@@ -200,6 +221,24 @@ static void release(Mesh& m) {
     for (auto*& t : m.tex)
         if (t) t->Release(), t = nullptr;
     m.vb = nullptr, m.ib = nullptr, m.part_vb = nullptr;
+    m.part_vb_failed = false;
+    m.cpu.reset();
+}
+
+// A second holder of a mesh's D3D objects (a pack gun's cached mesh, for a model): its own
+// references; the part stream is the holder's own (made at its first draw).
+static Mesh share(const Mesh& src) {
+    Mesh m;
+    m.vb = src.vb, m.ib = src.ib;
+    for (int k = 0; k < 3; ++k) m.tex[k] = src.tex[k];
+    m.nv = src.nv, m.stride = src.stride, m.nidx = src.nidx, m.ifmt = src.ifmt;
+    memcpy(m.name, src.name, sizeof m.name);
+    m.own = src.own, m.cpu = src.cpu;
+    if (m.vb) m.vb->AddRef();
+    if (m.ib) m.ib->AddRef();
+    for (auto* t : m.tex)
+        if (t) t->AddRef();
+    return m;
 }
 
 static std::map<uintptr_t, Model> g_models;  // by cWeapon
@@ -343,6 +382,7 @@ static uintptr_t instance_of(uintptr_t entity) {
 }
 
 static void build_parts(Model& m);
+static bool g_force_pack;  // dev `vr gunpack 1`
 
 // The weapon's model from the entities its data block lists. The first attempt logs, when no model
 // is found, what each slot of the scan held and why it was passed over (src/vr/gunscan.h); a retry
@@ -390,17 +430,29 @@ static Model resolve(uintptr_t weapon, Scan mode) {
         }
         slots.push_back(s);
     }
+    if (g_force_pack && mode != Scan::dump && m.gun.vb) {  // dev `vr gunpack 1`: as if there were no resident model
+        release(m.gun), release(m.clip);
+        m.has_clip = false, m.def = nullptr;
+    }
     m.ok = m.gun.vb != nullptr;
     m.retry = !m.ok;  // nothing found yet: tried again every second for a while (current_model)
+    // The weapon its data names (its mesh entity's hash): the pack gun's weapon when there is no
+    // resident model (the mini-games; current_model), and a check of the table in `vr gunscan`.
+    m.mesh_hash = uint32_t(rd(data + 0x64));
+    m.pack_w = vr::pack_weapon_by_entity_hash(m.mesh_hash);
     if (m.ok && !m.def && !quiet) logf("gun model: %s is not a known weapon model; not drawn", m.gun.name);
-    if (!m.ok && mode == Scan::first)
-        logf("gun model: weapon %p (data %p) has no resident GunArms model; no model drawn (looked for again every second for "
-             "%.0f s). What the weapon data held:",
-             reinterpret_cast<void*>(weapon), reinterpret_cast<void*>(data), kRetrySeconds);
+    // No resident model, but a weapon the mod can read from its pack: current_model logs the
+    // outcome in one line instead (the scan is in `vr gunscan`).
+    const bool pack_next = !m.gun.vb && m.pack_w && g_vr.gun_model;
+    if (!m.ok && mode == Scan::first && !pack_next)
+        logf("gun model: weapon %p (data %p) has no resident GunArms model, and its mesh hash %08X (data+0x64) is not one of the nine "
+             "weapons'; no model drawn (looked for again every second for %.0f s). What the weapon data held:",
+             reinterpret_cast<void*>(weapon), reinterpret_cast<void*>(data), m.mesh_hash, kRetrySeconds);
     else if (mode == Scan::dump)
-        logf("vr gunscan: weapon %p (data %p): %s", reinterpret_cast<void*>(weapon), reinterpret_cast<void*>(data),
-             m.ok ? m.gun.name : "no GunArms model found");
-    if ((!m.ok && mode == Scan::first) || mode == Scan::dump) {
+        logf("vr gunscan: weapon %p (data %p): %s; mesh hash %08X (data+0x64) = %s", reinterpret_cast<void*>(weapon),
+             reinterpret_cast<void*>(data), m.ok ? m.gun.name : "no GunArms model found", m.mesh_hash,
+             m.pack_w ? m.pack_w->entity : "not one of the nine weapons");
+    if ((!m.ok && mode == Scan::first && !pack_next) || mode == Scan::dump) {
         for (const std::string& line : vr::describe_scan(slots, ptr_limit(), 8, 6)) logf("gun model:   %s", line.c_str());
         const std::string hint = vr::scan_hint(slots);
         if (!hint.empty()) logf("gun model:   so: %s", hint.c_str());
@@ -410,14 +462,271 @@ static Model resolve(uintptr_t weapon, Scan mode) {
     return m;
 }
 
+// --- the pack gun (the mini-games) ---
+
+// One weapon's pack, read and decoded on a thread of its own.
+struct PackJob {
+    const vr::PackWeapon* pw = nullptr;
+    std::atomic<int> state{0};  // 0 running, 1 decoded, 2 failed (err)
+    vr::PackGun gun;
+    std::string err, file;      // why it failed; the file it read
+    size_t file_bytes = 0, image_bytes = 0;
+    double read_ms = 0, inflate_ms = 0, decode_ms = 0;
+};
+
+// A weapon's pack gun for the level: the decode, then our D3D objects (one reference each, held
+// here; each model drawing it holds its own: share()).
+struct PackEntry {
+    std::shared_ptr<PackJob> job;
+    bool uploaded = false, failed = false, logged = false;
+    std::string why;        // failed: why
+    Mesh gun, clip;
+    double upload_ms = 0;
+    int uploads = 0;
+};
+static std::map<std::string, PackEntry> g_packs;  // by kDefs key
+
+static std::wstring widen(const char* s) {
+    std::wstring w;
+    for (; *s; ++s) w += wchar_t(static_cast<unsigned char>(*s));
+    return w;
+}
+
+static void pack_decode(std::shared_ptr<PackJob> job) {
+    const double t0 = gunmodel_now();
+    std::vector<uint8_t> file;
+    std::wstring tried;
+    for (const char* level : vr::pack_levels()) {
+        const std::string name = std::string(level) + "_hud_" + job->pw->pack + ".pc";
+        const HANDLE h = CreateFileW((g_game_dir + L"\\" + widen(name.c_str())).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                                     FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+        if (h == INVALID_HANDLE_VALUE) continue;
+        LARGE_INTEGER size{};
+        DWORD got = 0;
+        bool ok = GetFileSizeEx(h, &size) && size.QuadPart > 0 && size.QuadPart <= LONGLONG(vr::kPackMaxImage);
+        if (ok) {
+            file.resize(size_t(size.QuadPart));
+            ok = ReadFile(h, file.data(), DWORD(file.size()), &got, nullptr) && got == file.size();
+        }
+        CloseHandle(h);
+        if (ok) {
+            job->file = name;
+            break;
+        }
+        file.clear();
+    }
+    const double t1 = gunmodel_now();
+    std::vector<uint8_t> image;
+    std::string err;
+    bool ok = !file.empty();
+    if (!ok) err = std::string("no readable <level>_hud_") + job->pw->pack + ".pc in the game folder (looked for the nine story levels' copies)";
+    if (ok && !(ok = vr::pack_inflate(file.data(), file.size(), &image, &err))) err = job->file + ": " + err;
+    const double t2 = gunmodel_now();
+    if (ok && !(ok = vr::pack_read_gun(image, job->pw->actor, &job->gun, &err))) err = job->file + ": " + err;
+    const double t3 = gunmodel_now();
+    job->file_bytes = file.size(), job->image_bytes = image.size();
+    job->read_ms = (t1 - t0) * 1000, job->inflate_ms = (t2 - t1) * 1000, job->decode_ms = (t3 - t2) * 1000;
+    job->err = err;
+    job->state.store(ok ? 1 : 2, std::memory_order_release);
+}
+
+// The weapon's pack gun: started once per level (its entry), shared by every weapon object of it.
+static void pack_start(const vr::PackWeapon* pw) {
+    PackEntry& e = g_packs[pw->key];
+    if (e.job) return;
+    e.job = std::make_shared<PackJob>();
+    e.job->pw = pw;
+    try {
+        std::thread(pack_decode, e.job).detach();
+    } catch (...) {
+        e.failed = true, e.why = "no thread to read the pack on";
+    }
+}
+
+static void free_pack(PackEntry& e) { release(e.gun), release(e.clip), e.uploaded = false; }
+
+// A texture of ours with every mip of a pack texture, safe under D3D9Ex (no MANAGED pool, and a
+// DEFAULT-pool texture cannot be locked): the mips are written into a system-memory texture and
+// copied over with UpdateTexture; failing that, a dynamic texture is locked level by level. On a
+// plain D3D9 device (mode=off never draws the gun; for completeness) a MANAGED texture is locked.
+static HRESULT fill_levels(IDirect3DTexture9* t, const vr::PackTexture& p, DWORD lock_flags) {
+    for (UINT k = 0; k < p.levels; ++k) {
+        const UINT mw = (std::max)(1u, p.w >> k), mh = (std::max)(1u, p.h >> k);
+        const UINT row = vr::mip_row_bytes(p.fmt, mw), rows = (mh + 3) / 4;
+        D3DLOCKED_RECT lr{};
+        HRESULT hr = t->LockRect(k, &lr, nullptr, lock_flags);
+        if (FAILED(hr)) return hr;
+        const uint8_t* src = p.bytes.data() + p.level_off[k];
+        for (UINT y = 0; y < rows; ++y) memcpy(static_cast<uint8_t*>(lr.pBits) + size_t(y) * lr.Pitch, src + size_t(y) * row, row);
+        t->UnlockRect(k);
+    }
+    return S_OK;
+}
+
+static IDirect3DTexture9* make_pack_texture(IDirect3DDevice9* dev, const vr::PackTexture& p, std::string* why) {
+    const D3DFORMAT f = p.fmt == vr::TexFormat::dxt1 ? D3DFMT_DXT1 : p.fmt == vr::TexFormat::dxt3 ? D3DFMT_DXT3 : D3DFMT_DXT5;
+    char buf[200];
+    IDirect3DTexture9* t = nullptr;
+    if (!ex_enabled()) {
+        HRESULT hr = raw_create_texture(dev, p.w, p.h, p.levels, 0, f, D3DPOOL_MANAGED, &t, nullptr);
+        if (SUCCEEDED(hr) && FAILED(hr = fill_levels(t, p, 0))) t->Release(), t = nullptr;
+        if (!t) snprintf(buf, sizeof buf, "texture %s: managed texture %08lx", p.name.c_str(), hr), *why = buf;
+        return t;
+    }
+    // (Created past the device hook, so d3d9ex.cpp never saw them: forgotten there in case a texture
+    // it converted once lived at the same address, or its lock hook would stage our locks.)
+    IDirect3DTexture9* sys = nullptr;
+    HRESULT hr_sys = raw_create_texture(dev, p.w, p.h, p.levels, 0, f, D3DPOOL_SYSTEMMEM, &sys, nullptr);
+    if (SUCCEEDED(hr_sys)) ex_forget(sys), hr_sys = fill_levels(sys, p, 0);
+    HRESULT hr_def = SUCCEEDED(hr_sys) ? raw_create_texture(dev, p.w, p.h, p.levels, 0, f, D3DPOOL_DEFAULT, &t, nullptr) : E_FAIL;
+    if (SUCCEEDED(hr_def)) ex_forget(t), hr_def = dev->UpdateTexture(sys, t);
+    if (sys) sys->Release();
+    if (SUCCEEDED(hr_sys) && SUCCEEDED(hr_def)) return t;
+    if (t) t->Release(), t = nullptr;
+    HRESULT hr_dyn = raw_create_texture(dev, p.w, p.h, p.levels, D3DUSAGE_DYNAMIC, f, D3DPOOL_DEFAULT, &t, nullptr);
+    if (SUCCEEDED(hr_dyn)) ex_forget(t);
+    if (SUCCEEDED(hr_dyn) && FAILED(hr_dyn = fill_levels(t, p, D3DLOCK_DISCARD))) t->Release(), t = nullptr;
+    if (!t)
+        snprintf(buf, sizeof buf, "texture %s (%ux%u %s, %u mips): system-memory copy %08lx, default %08lx, dynamic %08lx", p.name.c_str(), p.w, p.h,
+                 vr::tex_format_name(p.fmt), p.levels, hr_sys, hr_def, hr_dyn),
+            *why = buf;
+    return t;
+}
+
+static bool make_pack_mesh(IDirect3DDevice9* dev, const std::shared_ptr<PackJob>& job, const vr::PackMesh& src, IDirect3DTexture9* const* texs,
+                           Mesh* out, std::string* why) {
+    char buf[160];
+    Mesh m;
+    m.own = true;
+    m.cpu = std::shared_ptr<const vr::PackMesh>(job, &src);
+    m.nv = src.nv, m.stride = src.stride, m.nidx = src.nidx, m.ifmt = D3DFMT_INDEX16;
+    snprintf(m.name, sizeof m.name, "%s", src.name.c_str());
+    const UINT vbytes = UINT(src.vertices.size()), ibytes = UINT(src.indices.size() * 2);
+    void* p = nullptr;
+    HRESULT hr = dev->CreateVertexBuffer(vbytes, D3DUSAGE_WRITEONLY, 0, D3DPOOL_DEFAULT, &m.vb, nullptr);
+    if (SUCCEEDED(hr) && SUCCEEDED(hr = m.vb->Lock(0, vbytes, &p, 0))) memcpy(p, src.vertices.data(), vbytes), m.vb->Unlock();
+    if (SUCCEEDED(hr)) hr = dev->CreateIndexBuffer(ibytes, D3DUSAGE_WRITEONLY, D3DFMT_INDEX16, D3DPOOL_DEFAULT, &m.ib, nullptr);
+    if (SUCCEEDED(hr) && SUCCEEDED(hr = m.ib->Lock(0, ibytes, &p, 0))) memcpy(p, src.indices.data(), ibytes), m.ib->Unlock();
+    if (FAILED(hr)) {
+        snprintf(buf, sizeof buf, "%s: vertex/index buffer %08lx", src.name.c_str(), hr);
+        *why = buf;
+        release(m);
+        return false;
+    }
+    for (int k = 0; k < 3; ++k)
+        if (src.tex[k] >= 0 && texs[src.tex[k]]) (m.tex[k] = texs[src.tex[k]])->AddRef();
+    *out = std::move(m);
+    return true;
+}
+
+// On the render thread, at the gun's draw: decoded packs become D3D objects.
+static void pack_upload(IDirect3DDevice9* dev) {
+    for (auto& [key, e] : g_packs) {
+        if (e.uploaded || e.failed || !e.job) continue;
+        const int st = e.job->state.load(std::memory_order_acquire);
+        if (st == 0) continue;
+        if (st == 2) {
+            e.failed = true, e.why = e.job->err;
+            continue;
+        }
+        const double t0 = gunmodel_now();
+        const vr::PackGun& g = e.job->gun;
+        std::vector<IDirect3DTexture9*> texs(g.textures.size(), nullptr);
+        std::string why;
+        bool ok = true;
+        for (size_t i = 0; i < g.textures.size() && ok; ++i) ok = (texs[i] = make_pack_texture(dev, g.textures[i], &why)) != nullptr;
+        if (ok) ok = make_pack_mesh(dev, e.job, g.gun, texs.data(), &e.gun, &why);
+        if (ok && g.has_clip) ok = make_pack_mesh(dev, e.job, g.clip, texs.data(), &e.clip, &why);
+        for (IDirect3DTexture9* t : texs)
+            if (t) t->Release();  // the meshes hold theirs
+        if (!ok) {
+            free_pack(e);
+            e.failed = true, e.why = "Direct3D: " + why;
+            continue;
+        }
+        e.uploaded = true, ++e.uploads;
+        e.upload_ms = (gunmodel_now() - t0) * 1000;
+    }
+}
+
+// A model waiting for its pack gun (current_model; g_mx held): installed once uploaded, or
+// marked failed. Logs the weapon's one line either way (once per weapon object).
+static void pack_install(uintptr_t w, Model& m) {
+    if (m.pack != Model::Pack::pending || !m.pack_w) return;
+    auto it = g_packs.find(m.pack_w->key);
+    if (it == g_packs.end()) return;
+    PackEntry& e = it->second;
+    if (e.failed) {
+        m.pack = Model::Pack::failed;
+        logf("gun model: weapon %p (%s): no resident model, and its pack gun failed: %s; no model drawn", reinterpret_cast<void*>(w), m.pack_w->key,
+             e.why.c_str());
+        return;
+    }
+    if (!e.uploaded) return;
+    const WeaponDef* def = def_by_actr(m.pack_w->actor);
+    if (!def) return;
+    release(m.gun), release(m.clip);
+    m.gun = share(e.gun);
+    m.has_clip = e.clip.vb != nullptr;
+    if (m.has_clip) m.clip = share(e.clip);
+    m.def = def, m.ok = true, m.pack = Model::Pack::in_use;
+    m.gun_parts_ok = false, m.clip_ok = true;
+    build_parts(m);
+    const PackJob& j = *e.job;
+    if (e.uploads > 1 && e.logged) {
+        logf("gun model: weapon %p -> %s (%s) from its pack again (made again after a device reset)", reinterpret_cast<void*>(w), m.gun.name, def->key);
+        return;
+    }
+    char tex[200];
+    int len = 0;
+    tex[0] = 0;
+    for (const vr::PackTexture& t : j.gun.textures)
+        len += snprintf(tex + len, sizeof tex - len, "%s%ux%u %s", len ? ", " : "", t.w, t.h, vr::tex_format_name(t.fmt));
+    logf("gun model: weapon %p -> %s (%s)%s from %s (no resident model: read from the pack): %u verts, %u indices%s, textures %s (%u mips); "
+         "%zu bytes read in %.1f ms, inflated to %zu in %.1f ms, decoded in %.1f ms (its own thread), made in %.1f ms",
+         reinterpret_cast<void*>(w), m.gun.name, def->key, m.has_clip ? " with its magazine" : "", j.file.c_str(), m.gun.nv, m.gun.nidx,
+         m.has_clip ? (" (magazine " + std::to_string(m.clip.nv) + "/" + std::to_string(m.clip.nidx) + ")").c_str() : "", tex,
+         j.gun.textures.empty() ? 0 : j.gun.textures[0].levels, j.file_bytes, j.read_ms, j.image_bytes, j.inflate_ms, j.decode_ms, e.upload_ms);
+    e.logged = true;
+}
+
+// Pack guns no model waits for or draws any more (the resident model turned up): freed.
+static void pack_drop_unused() {
+    for (auto it = g_packs.begin(); it != g_packs.end();) {
+        bool used = false;
+        for (auto& [w, m] : g_models)
+            used |= m.pack_w && it->first == m.pack_w->key && (m.pack == Model::Pack::pending || m.pack == Model::Pack::in_use);
+        if (used) {
+            ++it;
+            continue;
+        }
+        if (it->second.uploaded) logf("gun model: %s: pack gun freed (the resident model is drawn)", it->first.c_str());
+        free_pack(it->second);
+        it = g_packs.erase(it);
+    }
+}
+
 static void release_all() {
-    size_t drawn = 0;
+    size_t drawn = 0, packs = 0;
     for (auto& [w, m] : g_models) release(m.gun), release(m.clip), drawn += m.ok;
+    for (auto& [k, e] : g_packs) packs += e.uploaded, free_pack(e);
     if (!g_models.empty())
-        logf("gun model: level ended, %zu weapon model(s) released (%zu weapon(s) had none)", drawn, g_models.size() - drawn);
+        logf("gun model: level ended, %zu weapon model(s) released (%zu weapon(s) had none; %zu pack gun(s) freed)", drawn, g_models.size() - drawn,
+             packs);
     g_models.clear();
+    g_packs.clear();  // a decode still running finishes into its own job and is dropped
     std::lock_guard lock(g_shot_mx);
     g_shots.clear();
+}
+
+void gunmodel_force_pack(bool on) {
+    std::lock_guard lock(g_mx);
+    g_force_pack = on;
+    // Every model resolved again at the next frame (the shot records stay).
+    for (auto& [w, m] : g_models) release(m.gun), release(m.clip);
+    for (auto& [k, e] : g_packs) free_pack(e);
+    g_models.clear(), g_packs.clear();
+    logf("vr gunpack: %s", on ? "pack guns for every weapon (the resident models ignored)" : "normal (the resident model where there is one)");
 }
 
 static uintptr_t current_weapon() {
@@ -445,8 +754,9 @@ static Model* current_model(uintptr_t* weapon_out = nullptr) {
     }
     auto it = g_models.find(w);
     // A cached model whose weapon or buffers changed (a new weapon object at an old address, or
-    // the pack reloaded) is resolved again.
-    if (it != g_models.end() && (rd(w + 4) != it->second.data || (it->second.ok && rd(it->second.gun.vb_rec) != uintptr_t(it->second.gun.vb)))) {
+    // the pack reloaded) is resolved again. (A pack gun's buffers are our own.)
+    if (it != g_models.end() &&
+        (rd(w + 4) != it->second.data || (it->second.ok && !it->second.gun.own && rd(it->second.gun.vb_rec) != uintptr_t(it->second.gun.vb)))) {
         release(it->second.gun), release(it->second.clip);
         g_models.erase(it);
         it = g_models.end();
@@ -460,24 +770,37 @@ static Model* current_model(uintptr_t* weapon_out = nullptr) {
                  it->second.has_clip ? " with its magazine" : "");
     } else if (it->second.retry && now >= it->second.next_t && now - it->second.first_t < kRetrySeconds) {
         // Nothing found the first time: look again (quietly; it logs only when it finds the model).
+        // A pack gun in use or on its way stays until the resident model turns up.
         Model m = resolve(w, Scan::retry);
         const int tries = it->second.tries + 1;
         const double first = it->second.first_t;
         if (m.gun.vb) {
+            const bool was_pack = it->second.pack == Model::Pack::in_use || it->second.pack == Model::Pack::pending;
             release(it->second.gun), release(it->second.clip);
             it->second = std::move(m);
             if (it->second.ok)
-                logf("gun model: weapon %p -> %s (%s)%s, found on try %d, %.1f s after the first", reinterpret_cast<void*>(w), it->second.gun.name,
-                     it->second.def->key, it->second.has_clip ? " with its magazine" : "", tries, now - first);
+                logf("gun model: weapon %p -> %s (%s)%s, found on try %d, %.1f s after the first%s", reinterpret_cast<void*>(w), it->second.gun.name,
+                     it->second.def->key, it->second.has_clip ? " with its magazine" : "", tries, now - first,
+                     was_pack ? " (the resident model replaces the pack gun)" : "");
             else
                 logf("gun model: weapon %p: %s found on try %d, but it is not a known weapon model; not drawn", reinterpret_cast<void*>(w),
                      it->second.gun.name, tries);
+            if (was_pack) pack_drop_unused();
         } else {
             release(m.gun), release(m.clip);
+            if (it->second.pack == Model::Pack::none && m.pack_w) it->second.pack_w = m.pack_w, it->second.mesh_hash = m.mesh_hash;
         }
         it->second.tries = tries, it->second.first_t = first, it->second.next_t = now + 1.0;
     }
-    return it->second.ok ? &it->second : nullptr;
+    // No resident model: the pack gun of the weapon its data names (started at once, not after the
+    // retries: a mini-game's hand would stay empty for two minutes), installed once it is made.
+    Model& md = it->second;
+    if (!md.ok && !md.gun.vb && md.pack == Model::Pack::none && md.pack_w && g_vr.gun_model) {
+        md.pack = Model::Pack::pending;
+        pack_start(md.pack_w);
+    }
+    if (md.pack == Model::Pack::pending) pack_install(w, md);
+    return md.ok ? &md : nullptr;
 }
 
 // Once per Present: models are dropped when the level ends (menus, quitting, the next level).
@@ -724,9 +1047,24 @@ void gunmodel_reset() {
                          reinterpret_cast<IUnknown**>(&g_flash_tex[1])})
         if (*p) (*p)->Release(), *p = nullptr;
     g_flash_failed = false;
-    for (auto& [w, m] : g_models)
+    for (auto& [w, m] : g_models) {
         for (Mesh* mesh : {&m.gun, &m.clip})
             if (mesh->part_vb) mesh->part_vb->Release(), mesh->part_vb = nullptr, mesh->part_vb_failed = false;
+        // Pack guns are our own DEFAULT-pool objects: freed, and made again from the decoded pack
+        // at the next draw.
+        if (m.pack == Model::Pack::in_use) release(m.gun), release(m.clip), m.ok = false, m.pack = Model::Pack::pending;
+    }
+    size_t packs = 0;
+    for (auto& [k, e] : g_packs) {
+        packs += e.uploaded, free_pack(e);
+        // A pack decoded fine whose D3D objects failed (a lost device, say) is tried again.
+        if (e.failed && e.job && e.job->state.load(std::memory_order_acquire) == 1) {
+            e.failed = false, e.why.clear();
+            for (auto& [w, m] : g_models)
+                if (m.pack == Model::Pack::failed && m.pack_w && k == m.pack_w->key) m.pack = Model::Pack::pending;
+        }
+    }
+    if (packs) logf("gun model: device reset: %zu pack gun(s) freed (made again at the next draw)", packs);
     g_shader_failed = false;
 }
 
@@ -858,9 +1196,18 @@ static HRESULT seh_read_ib(IDirect3DIndexBuffer9* ib, UINT bytes, void* out) {
 }
 
 // A mesh's positions (its whole vertices, stride/4 floats each) and indices, read back.
+// A pack gun's come from its decoded pack (our buffers are write-only).
 static bool read_mesh(const Mesh& g, std::vector<float>* pos, std::vector<uint32_t>* idx, HRESULT* hr) {
     const UINT bytes = g.nv * g.stride;
     pos->assign((bytes + 3) / 4, 0.f);
+    if (g.own) {
+        *hr = E_FAIL;
+        if (!g.cpu || g.cpu->vertices.size() < bytes || g.cpu->indices.size() < g.nidx) return false;
+        memcpy(pos->data(), g.cpu->vertices.data(), bytes);
+        idx->assign(g.cpu->indices.begin(), g.cpu->indices.begin() + g.nidx);
+        *hr = S_OK;
+        return true;
+    }
     if (FAILED(*hr = seh_read_vb(g.vb, bytes, pos->data()))) return false;
     const UINT isz = g.ifmt == D3DFMT_INDEX32 ? 4 : 2;
     std::vector<uint8_t> raw(size_t(g.nidx) * isz);
@@ -1291,7 +1638,10 @@ void gunmodel_meshcheck() {
     }
     const UINT bytes = g.nv * g.stride;
     std::vector<float> data((bytes + 3) / 4);
-    const HRESULT hr = seh_read_vb(g.vb, bytes, data.data());
+    std::vector<uint32_t> unused_idx;
+    HRESULT hr = S_OK;
+    if (g.own) read_mesh(g, &data, &unused_idx, &hr);  // a pack gun: its decoded vertices
+    else hr = seh_read_vb(g.vb, bytes, data.data());
     if (FAILED(hr)) {
         logf("vr gunmeshcheck: %s: reading the vertex buffer failed (%08lx; pool %d usage %08lx)", g.name, hr, int(vd.Pool), vd.Usage);
         return;
@@ -1305,8 +1655,8 @@ void gunmodel_meshcheck() {
         ++finite;
         for (int k = 0; k < 3; ++k) lo[k] = (std::min)(lo[k], q[k]), hi[k] = (std::max)(hi[k], q[k]);
     }
-    logf("vr gunmeshcheck: %s: %u vertices read back (%d finite; stride %u, pool %d, usage %08lx), bbox %.2f %.2f %.2f .. %.2f %.2f %.2f cm", g.name,
-         g.nv, finite, g.stride, int(vd.Pool), vd.Usage, lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]);
+    logf("vr gunmeshcheck: %s: %u vertices %s (%d finite; stride %u, pool %d, usage %08lx), bbox %.2f %.2f %.2f .. %.2f %.2f %.2f cm", g.name,
+         g.nv, g.own ? "from its pack (the pack gun)" : "read back", finite, g.stride, int(vd.Pool), vd.Usage, lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]);
     const vr::GunModelDesc& def = m->def->desc;
     const vr::BoreFit f = vr::fit_bore(data.data(), g.nv, sf, def.barrel, def.muzzle);
     for (int i = 0; i < f.n_info; ++i)
@@ -1340,6 +1690,7 @@ void gunmodel_meshcheck() {
 // gives world -> clip for that eye and sets its viewport.
 void gunmodel_draw(IDirect3DDevice9* dev, bool (*eye_setup)(IDirect3DDevice9*, int, vr::Mat4*)) {
     std::lock_guard lock(g_mx);
+    if (!g_packs.empty()) pack_upload(dev);  // decoded pack guns become D3D objects (the render thread's job)
     Placement p;
     vr::Mat4 hand, view;
     float vraw[16];
@@ -1458,8 +1809,8 @@ void gunmodel_log() {
     std::lock_guard lock(g_mx);
     uintptr_t w = 0;
     const Model* m = current_model(&w);
-    logf("vr gunmodel: enabled %d (gun_model=%d), weapon %p -> %s", int(g_enabled.load()), int(g_vr.gun_model), reinterpret_cast<void*>(w),
-         m ? m->gun.name : "(no model)");
+    logf("vr gunmodel: enabled %d (gun_model=%d), weapon %p -> %s%s", int(g_enabled.load()), int(g_vr.gun_model), reinterpret_cast<void*>(w),
+         m ? m->gun.name : "(no model)", m && m->gun.own ? " (the pack gun, read from its pack)" : "");
     if (m)
         logf("  moving parts (gun_parts=%d): %s; gun mesh %s, clip mesh %s; slide %s", int(g_vr.gun_parts), m->wp ? "described" : "none",
              !m->wp || !m->wp->n_gun ? "-" : m->gun_parts_ok ? "split" : "still (unexpected pieces)", !m->wp || !m->wp->clip_part ? "-" : m->clip_ok ? "in place" : "hidden",
@@ -1490,6 +1841,21 @@ void gunmodel_scan_log(uint32_t limit) {
     Model m = resolve(w, Scan::dump);
     g_limit_override = 0;
     release(m.gun), release(m.clip);
+    // What is drawn for this weapon: the resident model or the pack gun (the mini-games), and the
+    // pack gun's state.
+    auto it = g_models.find(w);
+    const Model* cur = it != g_models.end() ? &it->second : nullptr;
+    const char* drawn = !cur ? "not resolved yet" : cur->ok ? (cur->gun.own ? "the pack gun" : "the resident model") : "nothing";
+    std::string pack = "not used";
+    if (cur && cur->pack_w && cur->pack != Model::Pack::none) {
+        auto pe = g_packs.find(cur->pack_w->key);
+        const PackEntry* e = pe != g_packs.end() ? &pe->second : nullptr;
+        pack = cur->pack == Model::Pack::in_use ? "in use" : cur->pack == Model::Pack::failed ? "failed" : "loading";
+        if (e && e->job && e->job->state.load(std::memory_order_acquire) != 0 && !e->job->file.empty()) pack += ", from " + e->job->file;
+        if (e && e->failed) pack += ": " + e->why;
+    }
+    logf("vr gunscan: drawn: %s; pack gun (%s): %s; %zu pack gun(s) this level", drawn, cur && cur->pack_w ? cur->pack_w->key : "-", pack.c_str(),
+         g_packs.size());
 }
 
 // `vr gunset KEY FIELD V...`: live per-weapon tuning (show, clip, grip, barrel, muzzle, hold).

@@ -120,7 +120,8 @@ std::string scan_hint(const std::vector<ScanSlot>& slots) {
     if (gunarms)
         return "a GunArms actor is there, but not the gun's own mesh (or its mesh did not resolve: the reason is on its slot above)";
     return "no GunArms_* actor among the weapon's entities: the game has not loaded a first-person model for this weapon. The "
-           "mini-games (Stayin' Alive, Victim Support, Money Shot II) load none, so they show no gun model; the story levels do";
+           "mini-games (Stayin' Alive, Victim Support, Money Shot II) load none (the mod then reads the gun from the weapon's own "
+           "pack, if the weapon data's mesh hash is one of the nine weapons'); the story levels do";
 }
 
 }  // namespace hv::vr

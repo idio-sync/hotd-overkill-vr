@@ -193,6 +193,7 @@ void gunmodel_reset();       // device reset: drop our D3D objects
 void gunmodel_frame();       // once per Present: drop the models when the level ends
 void gunmodel_log();         // `vr gunmodel`
 void gunmodel_scan_log(uint32_t limit);  // `vr gunscan [LIMIT]`: the weapon data scan, slot by slot (LIMIT: pointer limit, 0 = the process's)
+void gunmodel_force_pack(bool on);  // dev `vr gunpack 1`: the pack gun even where the resident model exists (compare them)
 void gunmodel_enable(bool on);
 void gunmodel_force_clip(float out);  // dev: magazine out fraction (-1: from the reload state)
 void gunmodel_barrel_line(bool on);   // dev: draw the barrel line to the aim point

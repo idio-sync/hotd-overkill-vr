@@ -80,7 +80,10 @@
 //   vr actions 0|1          dev: log the game's input action values (fire 3, reload 5, weapon 0xB/0xC)
 //   vr gunmodel [0|1]       log the gun model state (and switch drawing it off/on)
 //   vr gunscan [LIMIT]      log the current weapon's data scan slot by slot (as a failed resolve does);
-//                           LIMIT (hex) replaces the pointer limit for it, e.g. 7FFEFFFF = v0.2.0's
+//                           LIMIT (hex) replaces the pointer limit for it, e.g. 7FFEFFFF = v0.2.0's;
+//                           also what is drawn: the resident model or the pack gun (the mini-games)
+//   vr gunpack 0|1          dev: 1 = every weapon's gun read from its pack even where the game has
+//                           its resident model (a story level: compare the two); 0 = back to normal
 //   vr gunset W FIELD V...  per-weapon tuning live: W = magnum, gold_magnum, handcannon, pump,
 //                           autoshotgun, smg, rifle, minigun, crossbow; FIELD = show 0|1, clip 0|1|2,
 //                           grip X Y Z, barrel DX DY DZ, muzzle X Y Z, clipdir DX DY DZ (model cm),
@@ -465,6 +468,8 @@ FrameRequests control_tick() {
                 gunmodel_log();
             } else if (what == "gunscan") {
                 gunmodel_scan_log(a.empty() ? 0 : uint32_t(strtoul(a.c_str(), nullptr, 16)));
+            } else if (what == "gunpack") {
+                gunmodel_force_pack(v != 0);
             } else if (what == "gunset") {
                 std::string field;
                 float vals[4];
