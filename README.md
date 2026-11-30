@@ -3,9 +3,9 @@
 Play *House of the Dead: Overkill* in VR: stand in the game with head tracking and shoot zombies
 with a gun that fires where you point it.
 
-![A headset view in the Naked Terror level: two zombies close by in a dressing room, the AMS
-Magnum in the player's hand at the lower right, the game's health and score panel floating near
-the top](media/gameplay.jpg)
+![A headset view in the Naked Terror level: the player shoots a zombie in a dressing room with the
+AMS Magnum, the muzzle flashes and the gun kicks, a second shot drops the zombie, and the rail
+camera starts to move on](media/shooting.gif)
 
 ## What it is
 
@@ -19,6 +19,9 @@ Overkill* on Steam. With it, the on-rails shooter plays in a PC VR headset:
 - **The game's own guns in your hand.** The weapon you have selected (Magnum, SMG, shotguns and
   the rest) is drawn in your hand and changes when you switch. On a reload the magazine drops out
   and slides back in.
+- **Guns that feel like guns.** Slides snap back, hammers fall, the revolver's cylinder turns, the
+  pump racks and the minigun spins; each shot flashes and kicks, and the vibration differs per
+  weapon.
 - **The HUD** (health, score, ammo) floats on a panel in front of you. Menus, the loadout screen,
   cutscenes, the pause menu and the death screen appear on a big flat screen in front of you; you
   point at them and pull the trigger.
@@ -28,9 +31,9 @@ slightly different positions](media/stereo-pair.jpg)
 
 ## Status: early pre-release
 
-This is an early pre-release (0.1.x). It has had one short session in a real headset (a Steam
+This is an early pre-release (0.x). It has had one short session in a real headset (a Steam
 Frame): stereo, head tracking, the gun and the menus looked good, and the comfort settings in 0.1.2
-came out of it. Most testing so far was on a PC without a headset, against a stand-in for SteamVR
+came out of it. Players have since run it on a Pico 4 and a Quest 3 through SteamVR. Most testing so far was on a PC without a headset, against a stand-in for SteamVR
 (that is where the pictures on this page come from). Expect rough edges: the aim may be a little
 off in fast turns, the gun may sit oddly in your hand, menus may be hard to read, and other
 headsets haven't been tried.
