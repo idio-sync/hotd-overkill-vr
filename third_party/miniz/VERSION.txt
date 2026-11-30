@@ -1,0 +1,2 @@
+miniz 3.0.2 (richgel999/miniz tag 3.0.2): miniz_tinfl.c, miniz_tinfl.h, miniz_common.h and LICENSE, unchanged.
+miniz.h and miniz_export.h are the mod's own stand-ins (inflate only). Used by src/vr/gunpack.cpp.

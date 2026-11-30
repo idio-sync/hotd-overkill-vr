@@ -1,6 +1,8 @@
 // Unit tests for src/vr/stereo (no game, no D3D). Run: ctest --test-dir out
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -14,6 +16,7 @@
 #include "../src/vr/comfort.h"
 #include "../src/vr/gunfeedback.h"
 #include "../src/vr/gunfit.h"
+#include "../src/vr/gunpack.h"
 #include "../src/vr/gunparts.h"
 #include "../src/vr/gunpose.h"
 #include "../src/vr/gunscan.h"
@@ -1681,7 +1684,280 @@ static void test_scan_hint() {
     CHECK(scan_hint(ok).empty());
 }
 
+// --- the weapon packs (src/vr/gunpack.h) ---
+
+static void test_name_hash() {
+    // Pairs from the packs' resource tables and the weapon data seen in game (2026-11-20/29).
+    CHECK(bt_hash("gunarms_magnum") == 0xCF2892B8u);
+    CHECK(bt_hash("GunArms_Magnum") == 0xCF2892B8u);  // lower-cased first
+    CHECK(bt_hash("GunArms_Magnum_Clip") == 0x910AF487u);
+    CHECK(bt_hash("handgun_g_t") == 0xAD70BC4Au);
+    CHECK(bt_hash("vf_stock_staticsinglenormalmapped") == 0xD73F785Cu);
+    CHECK(bt_hash("MagnumMesh") == 0xC69D0E25u);      // weapon data +0x64 (story level and Stayin' Alive)
+    CHECK(bt_hash("MagnumClipMesh") == 0xA0B23055u);  // +0x70
+    CHECK(bt_hash("HUD_Pistol_MagnumAssets") == 0x398EA8C0u);  // +0x58
+    CHECK(bt_hash("") == 0);
+    CHECK(bt_hash(nullptr) == 0);
+    // The weapon table: nine weapons, found by their mesh entity's hash, each its own.
+    CHECK(pack_weapons().size() == 9);
+    const PackWeapon* m = pack_weapon_by_entity_hash(0xC69D0E25u);
+    CHECK(m && !strcmp(m->key, "magnum") && !strcmp(m->actor, "GunArms_Magnum") && !strcmp(m->pack, "pistol_magnum"));
+    CHECK(pack_weapon_by_entity_hash(0xCF2892B8u) == nullptr);  // the actor's hash is not the entity's
+    CHECK(pack_weapon_by_entity_hash(0) == nullptr);
+    for (const PackWeapon& w : pack_weapons()) CHECK(pack_weapon_by_entity_hash(bt_hash(w.entity)) == &w);
+    CHECK(pack_levels().size() == 9 && !strcmp(pack_levels()[0], "l1_plantation_house"));
+    CHECK(tex_format(0x12) == TexFormat::dxt1 && tex_format(0x14) == TexFormat::dxt3 && tex_format(0x16) == TexFormat::dxt5);
+    CHECK(tex_format(0x01) == TexFormat::unknown && tex_format(0x15) == TexFormat::unknown);
+    CHECK(mip_bytes(TexFormat::dxt1, 1024, 1024) == 524288 && mip_bytes(TexFormat::dxt5, 512, 512) == 262144);
+    CHECK(mip_bytes(TexFormat::dxt1, 1, 1) == 8 && mip_bytes(TexFormat::dxt3, 2, 1) == 16 && mip_bytes(TexFormat::unknown, 4, 4) == 0);
+}
+
+// A zlib stream of stored (uncompressed) blocks, so the tests need no compressor.
+static std::vector<uint8_t> zlib_stored(const std::vector<uint8_t>& data) {
+    std::vector<uint8_t> z = {0x78, 0x01};
+    size_t pos = 0;
+    do {
+        const size_t n = (std::min)(size_t(65535), data.size() - pos);
+        const bool last = pos + n == data.size();
+        z.push_back(last ? 1 : 0);
+        z.push_back(uint8_t(n)), z.push_back(uint8_t(n >> 8)), z.push_back(uint8_t(~n)), z.push_back(uint8_t(~n >> 8));
+        z.insert(z.end(), data.begin() + pos, data.begin() + pos + n);
+        pos += n;
+    } while (pos < data.size());
+    uint32_t a = 1, b = 0;
+    for (uint8_t c : data) a = (a + c) % 65521, b = (b + a) % 65521;
+    const uint32_t adler = b << 16 | a;
+    for (int k = 3; k >= 0; --k) z.push_back(uint8_t(adler >> (8 * k)));
+    return z;
+}
+
+static void put32(std::vector<uint8_t>& b, size_t off, uint32_t v) {
+    if (b.size() < off + 4) b.resize(off + 4);
+    for (int k = 0; k < 4; ++k) b[off + k] = uint8_t(v >> (8 * k));
+}
+static void put16(std::vector<uint8_t>& b, size_t off, uint32_t v) {
+    if (b.size() < off + 2) b.resize(off + 2);
+    b[off] = uint8_t(v), b[off + 1] = uint8_t(v >> 8);
+}
+
+// A small pack laid out like the game's: an actor GunArms_Test (4 vertices, 2 triangles) with one
+// 8x8 DXT1 texture of 4 mips, and optionally its _Clip (3 vertices, the same texture).
+struct SynthPack {
+    uint32_t nv = 4, nidx = 6, tex_code = 0x12, tex_levels = 4, max_index = 3;
+    uint32_t vfmt = 0xD73F785Cu;
+    bool clip = false;
+};
+static std::vector<uint8_t> synth_image(const SynthPack& s) {
+    std::vector<uint8_t> img(0x100, 0);
+    const char* names[3] = {"gunarms_test", "test_t", "gunarms_test_clip"};
+    const uint32_t types[3] = {0xC, 0x8, 0xC};
+    const size_t nrows = s.clip ? 3 : 2;
+    const size_t base = (nrows * 20 + 15) & ~size_t(15);
+    size_t noff[3], at = 0;
+    for (size_t i = 0; i < 3; ++i) {
+        noff[i] = at;
+        for (const char* c = names[i]; *c; ++c) img[base + at++] = uint8_t(*c);
+        img[base + at++] = 0;
+    }
+    auto actor = [&](size_t off, const char* name, uint32_t nv, uint32_t nidx, uint32_t max_index) {
+        img.resize((std::max)(img.size(), off + 0x200 + nv * 52 + nidx * 2 + 16), 0);
+        put32(img, off + 4, 0x10000);
+        put32(img, off + 0x28, 0x30);          // node
+        put32(img, off + 0x30 + 0xB0, 0x100);  // node -> mesh
+        put32(img, off + 0x6C, 0x80);          // name
+        for (size_t i = 0; name[i]; ++i) img[off + 0x80 + i] = uint8_t(name[i]);
+        put32(img, off + 0x100, nv);
+        put32(img, off + 0x104, 0x200);  // vertices
+        put32(img, off + 0x10C, 0x180);  // primitive groups
+        put32(img, off + 0x144, nidx);
+        put32(img, off + 0x148, uint32_t(0x200 + nv * 52));  // indices
+        put32(img, off + 0x160, s.vfmt);
+        put32(img, off + 0x180, 1), put32(img, off + 0x184, 0x1234), put32(img, off + 0x188, 0x190);
+        put32(img, off + 0x18C, 1), put32(img, off + 0x190, bt_hash("test_t"));
+        for (uint32_t v = 0; v < nv; ++v)
+            for (uint32_t k = 0; k < 13; ++k) put32(img, off + 0x200 + v * 52 + k * 4, v * 100 + k);
+        for (uint32_t i = 0; i < nidx; ++i) put16(img, off + 0x200 + nv * 52 + i * 2, i % 3 == 2 ? max_index : i % 3);
+        const uint32_t size = uint32_t(0x200 + nv * 52 + nidx * 2);
+        put32(img, off + 8, bt_hash(name)), put32(img, off + 12, size);
+        return size;
+    };
+    const size_t a_off = 0x100;
+    const uint32_t a_size = actor(a_off, "GunArms_Test", s.nv, s.nidx, s.max_index);
+    const size_t t_off = (a_off + a_size + 15) & ~size_t(15);
+    const uint32_t mips = 32 + 8 + 8 + 8;  // 8x8, 4x4, 2x2, 1x1 DXT1
+    const uint32_t t_size = 0x40 + mips;
+    img.resize(t_off + t_size, 0);
+    put32(img, t_off + 8, bt_hash("test_t")), put32(img, t_off + 12, t_size);
+    put16(img, t_off + 0x20, 8), put16(img, t_off + 0x22, 8), put32(img, t_off + 0x24, s.tex_code);
+    img[t_off + 0x2A] = uint8_t(s.tex_levels);
+    for (uint32_t i = 0; i < mips; ++i) img[t_off + 0x40 + i] = uint8_t(i * 7);
+    size_t c_off = 0;
+    uint32_t c_size = 0;
+    if (s.clip) {
+        c_off = (t_off + t_size + 15) & ~size_t(15);
+        c_size = actor(c_off, "GunArms_Test_Clip", 3, 3, 2);
+    }
+    const size_t offs[3] = {a_off, t_off, c_off};
+    const uint32_t sizes[3] = {a_size, t_size, c_size};
+    for (size_t i = 0; i < nrows; ++i) {
+        put32(img, i * 20, uint32_t((offs[i] + kPackHeader) / 16));
+        put32(img, i * 20 + 4, bt_hash(names[i]));
+        put32(img, i * 20 + 8, sizes[i]);
+        put32(img, i * 20 + 12, uint32_t(noff[i]));
+        put32(img, i * 20 + 16, types[i]);
+    }
+    return img;
+}
+static std::vector<uint8_t> synth_file(const std::vector<uint8_t>& img) {
+    std::vector<uint8_t> f(kPackHeader, 0);
+    const std::vector<uint8_t> z = zlib_stored(img);
+    put32(f, 0x140, uint32_t(z.size()));
+    put32(f, 0x144, uint32_t(img.size()));
+    f.insert(f.end(), z.begin(), z.end());
+    f.insert(f.end(), 12, 0);  // the game's packs carry 12 bytes after the stream
+    return f;
+}
+
+static void test_pack_reader_synthetic() {
+    std::string err;
+    std::vector<uint8_t> img;
+    // Good: the actor's vertices as they are, its indices, its texture with every mip.
+    const std::vector<uint8_t> good_img = synth_image(SynthPack{});
+    const std::vector<uint8_t> good = synth_file(good_img);
+    CHECK(pack_inflate(good.data(), good.size(), &img, &err));
+    CHECK(img == good_img);
+    PackGun g;
+    CHECK(pack_read_gun(img, "GunArms_Test", &g, &err));
+    CHECK(g.gun.name == "GunArms_Test" && g.gun.nv == 4 && g.gun.nidx == 6 && g.gun.stride == 52 && !g.has_clip);
+    CHECK(g.gun.vertices.size() == 4 * 52 && g.gun.vertices[52] == 100 && g.gun.indices.size() == 6 && g.gun.indices[2] == 3);
+    CHECK(g.textures.size() == 1 && g.gun.tex[0] == 0 && g.gun.tex[1] == -1);
+    if (g.textures.size() == 1) {
+        const PackTexture& t = g.textures[0];
+        CHECK(t.name == "test_t" && t.fmt == TexFormat::dxt1 && t.w == 8 && t.h == 8 && t.levels == 4 && t.bytes.size() == 56);
+        CHECK(t.level_off.size() == 4 && t.level_off[1] == 32 && t.level_off[3] == 48 && t.bytes[1] == 7);
+    }
+    CHECK(!pack_read_gun(img, "GunArms_Other", &g, &err) && err.find("no actor") == 0);
+    // With its _Clip: the texture read once, shared.
+    SynthPack sc;
+    sc.clip = true;
+    const std::vector<uint8_t> with_clip = synth_file(synth_image(sc));
+    CHECK(pack_inflate(with_clip.data(), with_clip.size(), &img, &err));
+    CHECK(pack_read_gun(img, "GunArms_Test", &g, &err) && g.has_clip && g.clip.nv == 3 && g.clip.name == "GunArms_Test_Clip");
+    CHECK(g.textures.size() == 1 && g.clip.tex[0] == 0);
+
+    // Truncated files: the header's sizes no longer fit; a cut stream does not inflate.
+    std::vector<uint8_t> cut(good.begin(), good.begin() + good.size() / 2);
+    CHECK(!pack_inflate(cut.data(), cut.size(), &img, &err) && !err.empty());
+    CHECK(!pack_inflate(good.data(), 0x100, &img, &err));
+    CHECK(!pack_inflate(nullptr, 0, &img, &err));
+    std::vector<uint8_t> lying = good;  // the header claims less output than the stream holds
+    put32(lying, 0x144, uint32_t(good_img.size() - 1));
+    CHECK(!pack_inflate(lying.data(), lying.size(), &img, &err));
+    lying = good;
+    put32(lying, 0x144, uint32_t(good_img.size() + 100));  // or more
+    CHECK(!pack_inflate(lying.data(), lying.size(), &img, &err) && err.find("inflated to") == 0);
+    lying = good;
+    lying[kPackHeader + 20] ^= 0xFF;  // a stored block's data changed: the checksum fails
+    CHECK(!pack_inflate(lying.data(), lying.size(), &img, &err));
+    lying = good;
+    lying[kPackHeader] = 0x12;  // no zlib header
+    CHECK(!pack_inflate(lying.data(), lying.size(), &img, &err) && err.find("no zlib") == 0);
+    // A truncated image: every length fails cleanly (and never reads past the buffer).
+    int failed = 0;
+    for (size_t n = 0; n < good_img.size(); ++n) {
+        std::vector<uint8_t> part(good_img.begin(), good_img.begin() + n);
+        if (!pack_read_gun(part, "GunArms_Test", &g, &err)) ++failed;
+    }
+    CHECK(failed == int(good_img.size()));
+    // Wrong counts: an index past the vertices, a count that is no triangle list, more vertices or
+    // indices than the actor holds.
+    SynthPack s;
+    s.max_index = 4;
+    CHECK(!pack_read_gun(synth_image(s), "GunArms_Test", &g, &err) && err.find("past its 4 vertices") != std::string::npos);
+    s = SynthPack{};
+    s.nidx = 5;
+    s.max_index = 2;
+    CHECK(!pack_read_gun(synth_image(s), "GunArms_Test", &g, &err) && err.find("5 indices") != std::string::npos);
+    std::vector<uint8_t> bad = good_img;
+    put32(bad, 0x100 + 0x100, 400);  // nv: the vertices would run past the actor
+    CHECK(!pack_read_gun(bad, "GunArms_Test", &g, &err) && err.find("run past the actor") != std::string::npos);
+    bad = good_img;
+    put32(bad, 0x100 + 0x144, 0x30000);  // nidx
+    CHECK(!pack_read_gun(bad, "GunArms_Test", &g, &err) && err.find("indices") != std::string::npos);
+    bad = good_img;
+    put32(bad, 0x100 + 0x28, 0xFFFFFFF0u);  // the node far outside
+    CHECK(!pack_read_gun(bad, "GunArms_Test", &g, &err) && err.find("outside the actor") != std::string::npos);
+    bad = good_img;
+    put32(bad, 8, 0x7FFFFFFF);  // the table's size of the actor runs past the image
+    CHECK(!pack_read_gun(bad, "GunArms_Test", &g, &err) && err.find("outside the image") != std::string::npos);
+    // Unknown texture format, mips that don't fill the resource, an unknown vertex format.
+    s = SynthPack{};
+    s.tex_code = 0x99;
+    CHECK(!pack_read_gun(synth_image(s), "GunArms_Test", &g, &err) && err.find("unknown format 99") != std::string::npos);
+    s = SynthPack{};
+    s.tex_levels = 3;
+    CHECK(!pack_read_gun(synth_image(s), "GunArms_Test", &g, &err) && err.find("the resource holds") != std::string::npos);
+    s.tex_levels = 9;
+    CHECK(!pack_read_gun(synth_image(s), "GunArms_Test", &g, &err) && err.find("mips for") != std::string::npos);
+    s = SynthPack{};
+    s.vfmt = 0x40494496u;  // vf_hotd_staticsinglenormalmapped (the HUD bullets'): not the guns'
+    CHECK(!pack_read_gun(synth_image(s), "GunArms_Test", &g, &err) && err.find("vertex format") != std::string::npos);
+    // Every byte of the image changed in turn: never a crash.
+    for (size_t i = 0; i < good_img.size(); ++i) {
+        std::vector<uint8_t> flip = good_img;
+        flip[i] ^= 0xA5;
+        pack_read_gun(flip, "GunArms_Test", &g, &err);
+    }
+}
+
+// The real packs, where the game is installed (HOTD_GAME, else the test copy); skipped without.
+static void test_pack_reader_real() {
+    const char* env = std::getenv("HOTD_GAME");
+    const std::string dir = env && *env ? env : "C:\\Users\\Virtual\\hotd-vr-game";
+    const std::string magnum = dir + "\\l1_plantation_house_hud_pistol_magnum.pc";
+    if (!std::filesystem::exists(magnum)) {
+        std::printf("real pack test skipped: no %s (set HOTD_GAME)\n", magnum.c_str());
+        return;
+    }
+    int read = 0;
+    for (const PackWeapon& w : pack_weapons()) {
+        const std::string path = dir + "\\" + pack_levels()[0] + "_hud_" + w.pack + ".pc";
+        std::ifstream f(path, std::ios::binary);
+        std::vector<uint8_t> file((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        std::vector<uint8_t> img;
+        std::string err;
+        PackGun g;
+        const bool ok = pack_inflate(file.data(), file.size(), &img, &err) && pack_read_gun(img, w.actor, &g, &err);
+        if (!ok) std::printf("%s: %s\n", path.c_str(), err.c_str());
+        CHECK(ok);
+        if (!ok) continue;
+        ++read;
+        CHECK(g.gun.stride == 52 && g.gun.tex[0] >= 0 && g.gun.tex[1] >= 0 && g.gun.tex[2] >= 0);
+        CHECK(g.has_clip == (strcmp(w.key, "gold_magnum") != 0));  // Gwendolyn has no magazine mesh
+        if (!strcmp(w.key, "magnum") && g.textures.size() == 3) {
+            // The feasibility check's decode (and the resident GunArms_Magnum's log line).
+            CHECK(img.size() == 1425232 && g.gun.nv == 1962 && g.gun.nidx == 4602 && g.clip.nv == 88 && g.clip.nidx == 186);
+            const PackTexture& d = g.textures[g.gun.tex[0]];
+            const PackTexture& n = g.textures[g.gun.tex[1]];
+            const PackTexture& sp = g.textures[g.gun.tex[2]];
+            CHECK(d.name == "handgun_g_t" && d.w == 1024 && d.fmt == TexFormat::dxt1 && d.levels == 5);
+            CHECK(n.name == "handgun_g_n" && n.w == 512 && n.fmt == TexFormat::dxt5 && n.levels == 5);
+            CHECK(sp.name == "handgun_g_s" && sp.w == 256 && sp.fmt == TexFormat::dxt1 && sp.levels == 5);
+            CHECK(g.clip.tex[0] == g.gun.tex[0]);
+        }
+        if (!strcmp(w.key, "rifle")) {
+            // Format 0x14: DXT3 (the resident rifle's textures are DXT3 D3D textures of the same size).
+            const PackTexture& d = g.textures[g.gun.tex[0]];
+            CHECK(d.code == 0x14 && d.fmt == TexFormat::dxt3 && d.w == 1024 && d.h == 256);
+        }
+    }
+    CHECK(read == 9);
+}
+
 int main() {
+    test_name_hash();
+    test_pack_reader_synthetic();
+    test_pack_reader_real();
     test_pointer_range();
     test_gunarms_names();
     test_scan_description();
