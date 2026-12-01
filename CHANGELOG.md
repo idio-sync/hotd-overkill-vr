@@ -6,6 +6,8 @@ All notable changes to House of the Dead: Overkill VR. The format follows
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-11-30
+
 ### Fixed
 
 - **The game's sound stopped after the SEGA logo** in VR (seen on a Steam Frame streaming from
@@ -292,7 +294,8 @@ installer checks it), SteamVR and a headset with tracked controllers.
 Install: README.md, "Install". Uninstall: `install_game.ps1 -Game "<game folder>"
 -Uninstall`, or delete `XINPUT1_3.dll`, `openvr_api.dll` and `hovr\` from the game folder.
 
-[Unreleased]: https://github.com/idio-sync/hotd-overkill-vr/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/idio-sync/hotd-overkill-vr/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/idio-sync/hotd-overkill-vr/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/idio-sync/hotd-overkill-vr/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/idio-sync/hotd-overkill-vr/compare/v0.1.4...v0.2.0
 [0.1.4]: https://github.com/idio-sync/hotd-overkill-vr/compare/v0.1.3...v0.1.4
