@@ -62,6 +62,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
         hv::install_d3d_hooks(plan.game_hooks);
         if (plan.game_hooks) hv::install_dinput_hooks();
         hv::start_audio_mute();  // development only (probe.ini mute)
+        if (plan.vr) hv::start_audio_focus();  // the sound keeps playing while the headset has the focus
     }
     return TRUE;
 }

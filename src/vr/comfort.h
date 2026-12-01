@@ -43,7 +43,7 @@ struct RailComfortSettings {
     float smooth_ms = 150;       // rotation smoothing time constant (0 = off)
     int level = 1;               // horizon levelling: 0 off, 1 roll, 2 roll and pitch
     float cone_deg = 35;         // the lag (forward-axis angle) is capped at half of this
-    float vignette = 0.6f;       // the vignette's strength at full speed (0 = off)
+    float vignette = 0.8f;       // the vignette's strength at full speed (0 = off)
     float turn_dps[2] = {30, 120};  // rail turn speed where the vignette starts / is full, deg/s
     float move_mps[2] = {2, 6};     // rail speed where it starts / is full, m/s
     float ease_ms = 200;         // the vignette fades in and out over this

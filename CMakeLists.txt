@@ -36,6 +36,7 @@ add_library(hovr SHARED
     src/mod/vrinput.cpp
     src/mod/files.cpp
     src/mod/audio_mute.cpp
+    src/mod/audio_focus.cpp
     src/mod/png.cpp
     src/mod/handoff.cpp
     src/mod/d3d9ex.cpp

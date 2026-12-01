@@ -6,6 +6,19 @@ All notable changes to House of the Dead: Overkill VR. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **The game's sound stopped after the SEGA logo** in VR (seen on a Steam Frame streaming from
+  the PC): the game plays through DirectSound, which silences its sound whenever the game's
+  window isn't the one in front, and in VR it rarely is (SteamVR or the headset's streaming app
+  has the focus). In VR the game's sound now keeps playing whatever window is in front.
+
+### Changed
+
+- **A stronger comfort vignette by default**: `comfort_vignette` is now `0.8` (was `0.6`). An
+  existing `hovr\hovr.ini` keeps the value it has; change it there, or delete the line to get the
+  new default.
+
 ## [0.3.0] - 2026-11-29
 
 The gun in your hand in the mini-games too, a fix for a missing gun with 4 GB patched exes, and a

@@ -88,7 +88,7 @@ each line. Edit, save and restart the game; delete the file to get the defaults 
 | `recoil` | `1.0` | How hard the gun kicks (`0` = off; your aim never moves) |
 | `muzzle_flash` | `1` | `0` = no muzzle flash |
 | `marker` | `0` | `1` = a red dot where your shots will land |
-| `comfort_vignette` | `0.6` | Darken the edges of the view during fast rail moves (`0` = off) |
+| `comfort_vignette` | `0.8` | Darken the edges of the view during fast rail moves (`0` = off) |
 | `comfort_smooth_ms` | `150` | Ease into the rail's turns (`0` = off) |
 | `comfort_level` | `1` | Level horizon: `0` = as the game, `1` = no roll, `2` = no tilt at all |
 | `camera_shake` | `0` | `1` = keep the game's camera shake when you're hit |

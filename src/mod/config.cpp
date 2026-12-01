@@ -64,7 +64,7 @@
 //   keep_active = 0                  1: the game keeps running when its window loses the focus
 //
 //   Rail camera comfort (comfort.cpp, src/vr/comfort.h; live: `vr comfort ...`):
-//   comfort_vignette = 0.6           darken the edges of each eye while the rail camera turns or moves
+//   comfort_vignette = 0.8           darken the edges of each eye while the rail camera turns or moves
 //                                    fast: strength at full speed (0 = off, 1 = black edges)
 //   vignette_turn_dps = 30,120       turn speed (deg/s) where the vignette starts / is full
 //   vignette_move_mps = 2,6          rail speed (m/s) where it starts / is full

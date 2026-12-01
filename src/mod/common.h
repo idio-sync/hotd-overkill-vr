@@ -113,7 +113,7 @@ struct VrConfig {
     bool keep_active = false;    // release: the game keeps running when its window loses focus
     // Rail camera comfort (comfort.cpp, src/vr/comfort.h): live with `vr comfort ...`.
     bool comfort_on = true;          // `vr comfort off|on`: all three below at once
-    float comfort_vignette = 0.6f;   // vignette strength at full rail speed (0 = off)
+    float comfort_vignette = 0.8f;   // vignette strength at full rail speed (0 = off)
     float vignette_turn_dps[2] = {30, 120};  // rail turn speed: vignette starts / full, deg/s
     float vignette_move_mps[2] = {2, 6};     // rail speed: vignette starts / full, m/s
     float vignette_ease_ms = 200;    // fade in/out time
@@ -137,6 +137,7 @@ void install_compile_hooks();  // D3DXCompileShader / D3DXAssembleShader source 
 // harness's forced windowed device, nothing hooked on the device.
 void install_d3d_hooks(bool game_hooks);
 void start_audio_mute();
+void start_audio_focus();  // VR: the game's DirectSound buffers keep playing out of focus (audio_focus.cpp)
 void install_dinput_hooks();  // DirectInput8: scripted mouse buttons/motion and keys
 void install_file_hooks();    // logs .pc asset opens
 
